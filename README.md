@@ -3,7 +3,7 @@
 ### Dockerizing
 
 #### Run the following command to build the docker image
-```docker-compose up```
+```docker compose up```
 
 ### Route generation
 
