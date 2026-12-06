@@ -1,3 +1,4 @@
+from django.db import transaction
 from django.http import FileResponse
 from drf_yasg import openapi
 from drf_yasg.utils import swagger_auto_schema
@@ -5,8 +6,17 @@ from rest_framework import status
 from rest_framework.permissions import IsAuthenticated, AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from WanderWayBackend.models.poi_model import POI
+from WanderWayBackend.models.route_model import Route
 from WanderWayBackend.serializers import POISerializer
-from WanderWayBackend.views.route.lib import *
+from WanderWayBackend.views.route.lib import get_poi_img, get_route_file, get_route_img, get_route_obj
+from WanderWayBackend.views.route.planning import (
+    MAX_POIS,
+    RoutingUnavailable,
+    ordered_pois,
+    rank_itineraries,
+    travel_mode,
+)
 
 
 class GetAllPOIs(APIView):
@@ -123,7 +133,6 @@ class GenRoutes(APIView):
     """
         post:
         Generate routes based on provided POIs and preferences.
-        At this time the content of both 'pois' and 'preferences' is ignored.
     """
     permission_classes = [IsAuthenticated]
 
@@ -137,12 +146,13 @@ class GenRoutes(APIView):
                 ),
                 'preferences': openapi.Schema(
                     type=openapi.TYPE_OBJECT,
+                    description='Preference labels. Older clients can send the string "preferences".',
                     properties={},
                 ),
             },
         ),
         responses={
-            status.HTTP_200_OK: openapi.Schema(
+            status.HTTP_201_CREATED: openapi.Schema(
                 title="Route IDs",
                 type=openapi.TYPE_OBJECT,
                 properties={
@@ -162,15 +172,42 @@ class GenRoutes(APIView):
         },
     )
     def post(self, request):
-        pois = request.data.get('pois')
-        if not pois:
+        if not hasattr(request.data, 'get'):
+            return Response({'error': 'Expected a JSON object'}, status=400)
+        poi_ids = request.data.get('pois')
+        if not poi_ids:
             return Response({'error': 'No POIs provided'}, status=400)
+        if not isinstance(poi_ids, list) or any(
+            type(poi_id) is not int or not 0 < poi_id <= 2_147_483_647 for poi_id in poi_ids
+        ):
+            return Response({'error': 'POIs must be a list of positive integer IDs'}, status=400)
+
         prefs = request.data.get('preferences')
         if not prefs:
             return Response({'error': 'No preferences provided'}, status=400)
 
-        route_ids = Route.objects.all().values_list('id', flat=True)
-        return Response({'routeIds': route_ids}, status=201)
+        poi_ids = list(dict.fromkeys(poi_ids))
+        if len(poi_ids) > MAX_POIS:
+            return Response({'error': f'At most {MAX_POIS} POIs are supported'}, status=400)
+        pois = ordered_pois(poi_ids)
+        if len(pois) != len(poi_ids):
+            return Response({'error': 'One or more POIs were not found'}, status=400)
+
+        preferences = prefs if isinstance(prefs, dict) else {}
+        mode = travel_mode(preferences)
+        try:
+            orders = rank_itineraries(pois, mode, preferences)
+        except RoutingUnavailable as exc:
+            return Response({'error': str(exc)}, status=status.HTTP_502_BAD_GATEWAY)
+        if not orders:
+            return Response({'error': 'No route connects all selected POIs'}, status=400)
+
+        with transaction.atomic():
+            route_ids = [
+                Route.objects.create(itinerary={'poi_ids': order, 'mode': mode}).id
+                for order in orders
+            ]
+        return Response({'routeIds': route_ids}, status=status.HTTP_201_CREATED)
 
 
 class GetRoute(APIView):
@@ -201,16 +238,22 @@ class GetRoute(APIView):
         if not route:
             return Response({'error': op_status}, status=404)
 
-        file, filename, op_status = get_route_file(route)
+        try:
+            file, filename, op_status = get_route_file(route)
+        except RoutingUnavailable as exc:
+            return Response({'error': str(exc)}, status=status.HTTP_502_BAD_GATEWAY)
         if not file:
             return Response({'error': op_status}, status=404)
 
-        return FileResponse(
+        response = FileResponse(
             file,
             as_attachment=False,
             filename=filename,
             content_type='application/gpx+xml'
         )
+        if route.itinerary is not None:
+            response['Cache-Control'] = 'no-store'
+        return response
 
 
 class GetRouteImg(APIView):
@@ -258,7 +301,10 @@ class GetRouteImg(APIView):
         if img_type not in ['roadmap', 'satellite', 'hybrid', 'terrain']:
             return Response({'error': 'Invalid image type'}, status=400)
 
-        route_img, filename, op_status = get_route_img(route_id, img_type)
+        try:
+            route_img, filename, op_status = get_route_img(route_id, img_type)
+        except RoutingUnavailable as exc:
+            return Response({'error': str(exc)}, status=status.HTTP_502_BAD_GATEWAY)
         if not route_img:
             return Response({'error': op_status}, status=404)
 
@@ -266,5 +312,6 @@ class GetRouteImg(APIView):
             route_img,
             as_attachment=False,
             filename=filename,
-            content_type='image/jpeg'
+            content_type='image/jpeg',
+            headers={'Cache-Control': 'no-store'},
         )
