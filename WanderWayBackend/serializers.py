@@ -8,9 +8,11 @@ from WanderWayBackend.models.poi_model import POI
 
 
 class POISerializer(serializers.ModelSerializer):
+    attributions = serializers.JSONField(read_only=True)
+
     class Meta:
         model = POI
-        fields = ['id', 'name', 'description', 'latitude', 'longitude']
+        fields = ['id', 'name', 'description', 'latitude', 'longitude', 'attributions']
 
 
 class ForumPostSerializer(serializers.ModelSerializer):

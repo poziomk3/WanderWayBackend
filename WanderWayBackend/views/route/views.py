@@ -10,6 +10,12 @@ from WanderWayBackend.models.poi_model import POI
 from WanderWayBackend.models.route_model import Route
 from WanderWayBackend.serializers import POISerializer
 from WanderWayBackend.views.route.lib import get_poi_img, get_route_file, get_route_img, get_route_obj
+from WanderWayBackend.views.route.places import (
+    PlacesUnavailable,
+    get_place_display,
+    populate_route_coordinates,
+    search_places,
+)
 from WanderWayBackend.views.route.planning import (
     MAX_POIS,
     RoutingUnavailable,
@@ -50,9 +56,34 @@ class GetAllPOIs(APIView):
         },
     )
     def get(self, request):
-        pois = POI.objects.all()
+        pois = POI.objects.filter(google_place_id__isnull=True)
         serializer = POISerializer(pois, many=True)
         return Response({'pois': serializer.data})
+
+
+class SearchPOIs(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @swagger_auto_schema(manual_parameters=[
+        openapi.Parameter(
+            'q', openapi.IN_QUERY, type=openapi.TYPE_STRING, required=True,
+            description='Complete place search text',
+        ),
+    ])
+    def get(self, request):
+        query = ' '.join(request.query_params.get('q', '').split())
+        if not 2 <= len(query) <= 200:
+            return Response({'error': 'Search text must be 2 to 200 characters'}, status=400)
+
+        try:
+            pois = search_places(query)
+        except PlacesUnavailable as exc:
+            return Response({'error': str(exc)}, status=status.HTTP_502_BAD_GATEWAY)
+
+        return Response(
+            {'pois': POISerializer(pois, many=True).data},
+            headers={'Cache-Control': 'no-store'},
+        )
 
 
 class GetPOI(APIView):
@@ -87,10 +118,19 @@ class GetPOI(APIView):
     def get(self, request, poi_id):
         try:
             poi = POI.objects.get(id=poi_id)
-            serializer = POISerializer(poi)
-            return Response(serializer.data)
         except POI.DoesNotExist:
             return Response({'error': 'POI not found'}, status=404)
+
+        if poi.google_place_id is None:
+            return Response(POISerializer(poi).data)
+
+        try:
+            result = get_place_display(poi)
+        except PlacesUnavailable as exc:
+            return Response({'error': str(exc)}, status=status.HTTP_502_BAD_GATEWAY)
+        if result is None:
+            return Response({'error': 'POI not found'}, status=404)
+        return Response(POISerializer(result).data, headers={'Cache-Control': 'no-store'})
 
 
 class GetPOIImg(APIView):
@@ -117,7 +157,10 @@ class GetPOIImg(APIView):
         },
     )
     def get(self, request, poi_id):
-        img_file, filename, op_status = get_poi_img(poi_id)
+        try:
+            img_file, filename, op_status = get_poi_img(poi_id)
+        except PlacesUnavailable as exc:
+            return Response({'error': str(exc)}, status=status.HTTP_502_BAD_GATEWAY)
         if not img_file:
             return Response({'error': op_status}, status=404)
 
@@ -125,7 +168,8 @@ class GetPOIImg(APIView):
             img_file,
             as_attachment=False,
             filename=filename,
-            content_type='image/jpeg'
+            content_type='image/jpeg',
+            headers={'Cache-Control': 'no-store'},
         )
 
 
@@ -196,8 +240,9 @@ class GenRoutes(APIView):
         preferences = prefs if isinstance(prefs, dict) else {}
         mode = travel_mode(preferences)
         try:
+            populate_route_coordinates(pois)
             orders = rank_itineraries(pois, mode, preferences)
-        except RoutingUnavailable as exc:
+        except (PlacesUnavailable, RoutingUnavailable) as exc:
             return Response({'error': str(exc)}, status=status.HTTP_502_BAD_GATEWAY)
         if not orders:
             return Response({'error': 'No route connects all selected POIs'}, status=400)
@@ -240,7 +285,7 @@ class GetRoute(APIView):
 
         try:
             file, filename, op_status = get_route_file(route)
-        except RoutingUnavailable as exc:
+        except (PlacesUnavailable, RoutingUnavailable) as exc:
             return Response({'error': str(exc)}, status=status.HTTP_502_BAD_GATEWAY)
         if not file:
             return Response({'error': op_status}, status=404)
@@ -303,7 +348,7 @@ class GetRouteImg(APIView):
 
         try:
             route_img, filename, op_status = get_route_img(route_id, img_type)
-        except RoutingUnavailable as exc:
+        except (PlacesUnavailable, RoutingUnavailable) as exc:
             return Response({'error': str(exc)}, status=status.HTTP_502_BAD_GATEWAY)
         if not route_img:
             return Response({'error': op_status}, status=404)

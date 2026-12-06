@@ -13,6 +13,7 @@ from polyline import polyline
 from WanderWayBackend.models.poi_model import POI
 from WanderWayBackend.models.route_model import Route
 from WanderWayBackend.settings import BASE_DIR
+from WanderWayBackend.views.route.places import PlacesUnavailable, coordinates_for, populate_route_coordinates
 from WanderWayBackend.views.route.planning import RoutingUnavailable, ordered_pois, route_geometry
 
 
@@ -43,6 +44,7 @@ def get_route_file(route: Route):
         if len(pois) != len(route.itinerary['poi_ids']):
             return None, None, "A POI on this route no longer exists"
 
+        populate_route_coordinates(pois)
         mode = route.itinerary['mode']
         points = route_geometry(pois, mode)
         gpx = GPX()
@@ -79,6 +81,9 @@ def get_poi_img(poi_id: int):
     poi, op_status = get_poi_obj(poi_id)
     if not poi: return None, None, op_status
     filename = f"{poi.id}.jpg"
+    if poi.google_place_id is not None:
+        return _place_map_preview(poi), filename, "Ok"
+
     img_path = os.path.join(BASE_DIR, 'images', 'poi', filename)
 
     if not os.path.exists(img_path):
@@ -168,6 +173,26 @@ def _generate_poi_img(poi: POI) -> bool:
     img_url = f"https://maps.googleapis.com/maps/api/place/photo?maxwidth=400&photoreference={photo_ref}&key={config('GOOGLE_MAPS_API_KEY')}"
 
     return _save_img(img_url, os.path.join(BASE_DIR, 'images', 'poi', f'{poi.id}.jpg'))
+
+
+def _place_map_preview(poi: POI):
+    latitude, longitude = coordinates_for(poi)
+    key = config('GOOGLE_MAPS_API_KEY', default='')
+    if not key:
+        raise PlacesUnavailable('Google Maps is not configured')
+    try:
+        with requests.get(
+            'https://maps.googleapis.com/maps/api/staticmap',
+            params={
+                'size': '400x220', 'scale': 2, 'format': 'jpg', 'zoom': 16,
+                'markers': f'{latitude},{longitude}', 'key': key,
+            },
+            timeout=(3, 7),
+        ) as response:
+            response.raise_for_status()
+            return BytesIO(response.content)
+    except requests.RequestException as exc:
+        raise PlacesUnavailable('Google Maps preview is unavailable') from exc
 
 
 def _generate_route_img(route: Route, img_type: str) -> bool:
