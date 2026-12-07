@@ -4,6 +4,7 @@ from shutil import copyfile
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
+from django.conf import settings
 from django.test import TestCase
 from WanderWayBackend.models.route_model import Route
 from WanderWayBackend.models.poi_model import POI
@@ -60,6 +61,45 @@ class RouteLibTests(TestCase):
         self.addCleanup(img_file.close)
         self.assertEqual(filename, f'{self.route.id}_roadmap.jpg')
         self.assertEqual(status, "Ok")
+
+    @patch('WanderWayBackend.views.route.lib.requests.get')
+    @patch('WanderWayBackend.views.route.lib._route_img_url', return_value='https://example.com/preview')
+    def test_generated_preview_cache_reuses_only_matching_route_and_map_type(self, build_url, google_get):
+        route = Route.objects.create(itinerary={'poi_ids': [self.poi.id], 'mode': 'DRIVE'})
+        directory = Path(self.enterContext(TemporaryDirectory()))
+        cache_settings = {
+            **settings.CACHES,
+            'dev_route_previews': {**settings.CACHES['dev_route_previews'], 'LOCATION': directory},
+        }
+        response = google_get.return_value.__enter__.return_value
+
+        def load_preview(map_type):
+            image, filename, status = get_route_img(route.id, map_type)
+            self.assertEqual(filename, f'{route.id}_{map_type}.jpg')
+            self.assertEqual(status, 'Ok')
+            with image:
+                return image.read()
+
+        with self.settings(CACHES=cache_settings, DEBUG=True, DEV_CACHE_ROUTE_PREVIEWS=True):
+            response.content = b'roadmap preview'
+            self.assertEqual(load_preview('roadmap'), b'roadmap preview')
+            response.content = b'satellite preview'
+            self.assertEqual(load_preview('satellite'), b'satellite preview')
+            self.assertEqual(load_preview('roadmap'), b'roadmap preview')
+            self.assertEqual(google_get.call_count, 2)
+            self.assertEqual(build_url.call_count, 2)
+            self.assertEqual(len(list(directory.glob('*.djcache'))), 2)
+
+            route.itinerary['mode'] = 'WALK'
+            route.save(update_fields=['itinerary'])
+            response.content = b'updated preview'
+            self.assertEqual(load_preview('roadmap'), b'updated preview')
+
+            with self.settings(DEBUG=False):
+                response.content = b'uncached preview'
+                self.assertEqual(load_preview('satellite'), b'uncached preview')
+
+        self.assertEqual(google_get.call_count, 4)
 
     def test_encode_polyline(self):
         points = [(1.0, 2.0), (3.0, 4.0)]

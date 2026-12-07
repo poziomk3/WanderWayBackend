@@ -25,6 +25,24 @@ SECRET_KEY = config('SECRET_KEY')
 
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = config('DEBUG', default=True, cast=bool)
+DEV_CACHE_POI_IMAGES = config('DEV_CACHE_POI_IMAGES', default=False, cast=bool)
+DEV_CACHE_ROUTE_PREVIEWS = config(
+    'DEV_CACHE_ROUTE_PREVIEWS', default=DEV_CACHE_POI_IMAGES, cast=bool,
+)
+
+CACHES = {
+    'default': {'BACKEND': 'django.core.cache.backends.locmem.LocMemCache'},
+    'dev_poi_images': {
+        'BACKEND': 'django.core.cache.backends.filebased.FileBasedCache',
+        'LOCATION': BASE_DIR / '.dev-cache' / 'poi-images',
+        'TIMEOUT': 24 * 60 * 60,
+    },
+    'dev_route_previews': {
+        'BACKEND': 'django.core.cache.backends.filebased.FileBasedCache',
+        'LOCATION': BASE_DIR / '.dev-cache' / 'route-previews',
+        'TIMEOUT': 24 * 60 * 60,
+    },
+}
 
 ALLOWED_HOSTS = config('ALLOWED_HOSTS', cast=lambda v: [s.strip() for s in v.split(',')])
 

@@ -1,6 +1,5 @@
 import gpxpy
-from WanderWayBackend.models.poi_model import POI
-from WanderWayBackend.views.route.lib import get_route_obj, get_route_file
+from WanderWayBackend.views.route.lib import get_route_file
 from WanderWayBackend.views.route.planning import ordered_pois
 
 
@@ -16,7 +15,11 @@ def get_route_pois(route):
     with gpx_file:
         gpx = gpxpy.parse(gpx_file)
 
-    pois = [POI.objects.get(id=waypoint.extensions[0].text)
-            for waypoint in gpx.waypoints]
-
-    return pois, "Ok"
+    poi_ids = []
+    for waypoint in gpx.waypoints:
+        if waypoint.extensions:
+            try:
+                poi_ids.append(int(waypoint.extensions[0].text))
+            except (TypeError, ValueError):
+                continue
+    return ordered_pois(poi_ids), "Ok"

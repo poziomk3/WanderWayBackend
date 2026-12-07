@@ -1,19 +1,29 @@
+import json
 import os
+from hashlib import sha256
 from io import BytesIO
+from textwrap import fill
 from urllib.parse import quote
 from xml.etree.ElementTree import Element
 
 import gpxpy
 import requests
 from decouple import config
+from django.conf import settings
+from django.core.cache import caches
 from gpxpy.gpx import GPX, GPXRoute, GPXRoutePoint, GPXWaypoint
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 from polyline import polyline
 
 from WanderWayBackend.models.poi_model import POI
 from WanderWayBackend.models.route_model import Route
 from WanderWayBackend.settings import BASE_DIR
-from WanderWayBackend.views.route.places import PlacesUnavailable, coordinates_for, populate_route_coordinates
+from WanderWayBackend.views.route.places import (
+    PlacesUnavailable,
+    coordinates_for,
+    get_place_photo,
+    populate_route_coordinates,
+)
 from WanderWayBackend.views.route.planning import RoutingUnavailable, ordered_pois, route_geometry
 
 
@@ -82,7 +92,7 @@ def get_poi_img(poi_id: int):
     if not poi: return None, None, op_status
     filename = f"{poi.id}.jpg"
     if poi.google_place_id is not None:
-        return _place_map_preview(poi), filename, "Ok"
+        return _get_google_poi_image(poi), filename, "Ok"
 
     img_path = os.path.join(BASE_DIR, 'images', 'poi', filename)
 
@@ -102,6 +112,14 @@ def get_route_img(route_id: int, img_type: str):
     if not route: return None, None, op_status
     filename = f"{route.id}_{img_type}.jpg"
     if route.itinerary is not None:
+        cache = caches['dev_route_previews'] if settings.DEBUG and settings.DEV_CACHE_ROUTE_PREVIEWS else None
+        if cache is not None:
+            recipe = json.dumps(route.itinerary, sort_keys=True)
+            key = sha256(f'{route.id}:{img_type}:{recipe}'.encode()).hexdigest()
+            content = cache.get(key)
+            if content is not None:
+                return BytesIO(content), filename, "Ok"
+
         url = _route_img_url(route, img_type)
         if url is None:
             return None, None, "Failed to generate image"
@@ -111,9 +129,12 @@ def get_route_img(route_id: int, img_type: str):
                 image = BytesIO(response.content)
                 if len(route.itinerary['poi_ids']) > 1 and route.itinerary['mode'] in ACTIVE_TRAVEL_MODES:
                     image = _add_route_notice(image)
-                return image, filename, "Ok"
         except (OSError, requests.RequestException) as exc:
             raise RoutingUnavailable("Google Maps preview is unavailable") from exc
+
+        if cache is not None:
+            cache.set(key, image.getvalue())
+        return image, filename, "Ok"
 
     img_path = os.path.join(BASE_DIR, 'images', 'route', filename)
 
@@ -175,6 +196,22 @@ def _generate_poi_img(poi: POI) -> bool:
     return _save_img(img_url, os.path.join(BASE_DIR, 'images', 'poi', f'{poi.id}.jpg'))
 
 
+def _get_google_poi_image(poi: POI) -> BytesIO:
+    cache = caches['dev_poi_images'] if settings.DEBUG and settings.DEV_CACHE_POI_IMAGES else None
+    if cache is not None:
+        key = sha256(poi.google_place_id.encode()).hexdigest()
+        content = cache.get(key)
+        if content is not None:
+            return BytesIO(content)
+
+    photo = get_place_photo(poi.google_place_id)
+    image = _render_place_photo(*photo) if photo is not None else _place_map_preview(poi)
+
+    if cache is not None:
+        cache.set(key, image.getvalue())
+    return image
+
+
 def _place_map_preview(poi: POI):
     latitude, longitude = coordinates_for(poi)
     key = config('GOOGLE_MAPS_API_KEY', default='')
@@ -193,6 +230,31 @@ def _place_map_preview(poi: POI):
             return BytesIO(response.content)
     except requests.RequestException as exc:
         raise PlacesUnavailable('Google Maps preview is unavailable') from exc
+
+
+def _render_place_photo(content, authors):
+    caption = 'Google Maps'
+    if authors:
+        caption += '\n' + fill('Photo by ' + ', '.join(authors), width=40)
+
+    try:
+        with Image.open(BytesIO(content)) as source:
+            photo = ImageOps.exif_transpose(source)
+            canvas_width = max(400, photo.width)
+            font = ImageFont.load_default(size=canvas_width // 28)
+            padding = 10
+            caption_height = (font.size + 5) * len(caption.splitlines())
+            result = Image.new('RGB', (canvas_width, photo.height + caption_height + 2 * padding), 'white')
+            result.paste(photo, ((canvas_width - photo.width) // 2, 0))
+            ImageDraw.Draw(result).multiline_text(
+                (padding, photo.height + padding), caption, font=font, fill='black',
+            )
+            stream = BytesIO()
+            result.save(stream, format='JPEG', quality=90)
+            stream.seek(0)
+            return stream
+    except (OSError, Image.DecompressionBombError) as exc:
+        raise PlacesUnavailable('Google Places returned an invalid photo') from exc
 
 
 def _generate_route_img(route: Route, img_type: str) -> bool:

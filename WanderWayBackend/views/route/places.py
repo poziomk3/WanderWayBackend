@@ -1,6 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import requests
 from decouple import config
@@ -80,6 +80,53 @@ def _display_poi(poi, data):
 def get_place_display(poi):
     data = _place_details(poi.google_place_id, DISPLAY_FIELDS)
     return _display_poi(poi, data) if data is not None else None
+
+
+def get_place_photo(place_id):
+    details = _place_details(place_id, 'photos')
+    photos = details.get('photos', []) if details else []
+    if not photos:
+        return None
+
+    photo = photos[0]
+    name = photo.get('name')
+    if not isinstance(name, str):
+        raise PlacesUnavailable('Google Places returned an invalid photo reference')
+    prefix, _, photo_id = name.rpartition('/')
+    if prefix != f'places/{place_id}/photos' or photo_id in ('', '.', '..'):
+        raise PlacesUnavailable('Google Places returned an invalid photo reference')
+
+    media_url = f'{BASE_URL}/places/{quote(place_id, safe="")}/photos/{quote(photo_id, safe="")}/media'
+    try:
+        with requests.get(
+            media_url,
+            params={'maxWidthPx': 800, 'maxHeightPx': 600, 'skipHttpRedirect': 'true'},
+            headers={'X-Goog-Api-Key': config('GOOGLE_MAPS_API_KEY')},
+            timeout=(3, 7),
+            allow_redirects=False,
+        ) as response:
+            if response.status_code == 404:
+                return None
+            response.raise_for_status()
+            photo_url = response.json()['photoUri']
+
+        target = urlsplit(photo_url)
+        if target.scheme != 'https' or not (target.hostname or '').endswith('.googleusercontent.com'):
+            raise PlacesUnavailable('Google Places returned an invalid photo URL')
+        # The image host uses a signed URL and receives no API key.
+        with requests.get(photo_url, timeout=(3, 7), allow_redirects=False) as response:
+            if response.status_code == 404:
+                return None
+            response.raise_for_status()
+            if response.status_code != 200 or not response.headers.get('Content-Type', '').startswith('image/'):
+                raise PlacesUnavailable('Google Places returned an invalid photo')
+            image = response.content
+    except (requests.RequestException, KeyError, TypeError, ValueError) as exc:
+        raise PlacesUnavailable('Google Places photo is unavailable') from exc
+
+    authors = [author['displayName'] for author in photo.get('authorAttributions', [])
+               if author.get('displayName')]
+    return image, authors
 
 
 def search_places(query):

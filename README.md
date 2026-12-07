@@ -24,8 +24,8 @@ reduce the number of viable orders.
 
 - `transport` selects walking, cycling, driving, or public transit. Transit
   estimates and geometry are requested per leg, so timing is approximate.
-- `sightseeing` ranks matching POIs earlier. The migration tags the original
-  POI catalog with historical, nature, and modern attraction categories.
+- `sightseeing` ranks tagged places earlier. Historical, nature, and modern
+  attraction tags carry over to the corresponding Google places.
 - `duration`, `difficulty`, and `activity` balance travel time, distance,
   and the longest leg. Educational routes favor earlier historical stops.
 - `scenic: true`, adventurous activity, or a nature request with no nature
@@ -38,7 +38,11 @@ currently has no supporting data for those preferences.
 The backend stores the selected POI order and travel mode.
 The GPX and preview endpoints fetch current geometry from Google when requested,
 so the same itinerary can follow different streets as Google's data changes.
-Existing GPX routes and forum links remain available.
+The sample routes are walking itineraries in Wrocław made from Google Place
+IDs. The migration replaces the original POI catalog, preserves sample route
+IDs and forum links, and updates existing itineraries that used the old POIs.
+It runs without calling Google. The backend resolves place coordinates and
+route geometry when serving the itinerary.
 
 ### Place search
 
@@ -54,9 +58,21 @@ a repeated search with only one match uses a Place Details request in place
 of Text Search. Searches with multiple matches fetch fresh names and addresses
 under Google's [Places API caching rules](https://developers.google.com/maps/documentation/places/web-service/policies).
 The updated Android picker also reuses the latest results while the screen is
-open. New places use a live map thumbnail in the forum. Legacy POI images
-continue to use the existing file cache.
+open. The forum fetches a Google Places photo for each new POI when available,
+with author attribution in the thumbnail. Places without a photo use a live
+map thumbnail. New photos and photo references are fetched on demand. Legacy
+POI images continue to use the existing file cache.
 
-Sightseeing tags apply to the seeded POI catalog. Google search results use
-the remaining route-ranking preferences and the nature distance fallback.
+For local development, `DEV_CACHE_POI_IMAGES=True` with `DEBUG=True` reuses
+rendered POI photos and fallback thumbnails for 24 hours. The cache lives
+in the ignored `.dev-cache/poi-images/` directory and survives backend
+restarts. Generated route previews use the same 24-hour caching in
+`.dev-cache/route-previews/`, with a separate entry for each route and map
+type. Set `DEV_CACHE_ROUTE_PREVIEWS` to enable or disable that cache
+independently. It defaults to the value of `DEV_CACHE_POI_IMAGES`, and both
+caches require `DEBUG=True`. Google Maps Platform's image caching terms
+still apply.
+
+When a Google place has no sightseeing tag, the remaining route-ranking
+preferences and the nature distance fallback still apply.
 
