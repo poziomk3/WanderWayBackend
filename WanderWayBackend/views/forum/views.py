@@ -1,6 +1,8 @@
+from django.db.models import Q
 from drf_yasg import openapi
 from drf_yasg.utils import swagger_auto_schema
 from rest_framework import status
+from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.views import APIView
@@ -13,7 +15,7 @@ from WanderWayBackend.serializers import ForumPostDetailSerializer, ForumPostSer
 class getPosts(APIView):
     """
         get:
-        Return a list of all posts.
+        Return the four most recent posts.
     """
     permission_classes = [IsAuthenticated]
 
@@ -21,9 +23,46 @@ class getPosts(APIView):
         responses={200: ForumPostSerializer(many=True)}
     )
     def get(self, request):
-        posts = ForumPost.objects.all()
+        posts = ForumPost.objects.select_related('author', 'route').order_by('-created_at', '-pk')[:4]
         serializer = ForumPostSerializer(posts, many=True)
         return Response({'posts': serializer.data})
+
+
+class ForumSearchPagination(PageNumberPagination):
+    page_size = 12
+
+
+class SearchPosts(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @swagger_auto_schema(manual_parameters=[
+        openapi.Parameter('q', openapi.IN_QUERY, type=openapi.TYPE_STRING, required=True),
+        openapi.Parameter('page', openapi.IN_QUERY, type=openapi.TYPE_INTEGER),
+    ])
+    def get(self, request):
+        query = ' '.join(request.query_params.get('q', '').split())
+        if not query or len(query) > 200:
+            return Response(
+                {'error': 'Enter a search term of up to 200 characters'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        matches = Q()
+        for term in query.split():
+            matches &= (
+                Q(title__icontains=term) | Q(body__icontains=term) | Q(author__username__icontains=term)
+            )
+        posts = (
+            ForumPost.objects.select_related('author', 'route')
+            .filter(matches)
+            .order_by('-created_at', '-pk')
+        )
+        paginator = ForumSearchPagination()
+        page = paginator.paginate_queryset(posts, request)
+        return Response({
+            'posts': ForumPostSerializer(page, many=True).data,
+            'hasMore': paginator.page.has_next(),
+        })
 
 
 class Post(APIView):

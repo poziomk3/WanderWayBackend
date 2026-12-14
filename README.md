@@ -78,3 +78,14 @@ still apply.
 When a Google place has no sightseeing tag, the remaining route-ranking
 preferences and the nature distance fallback still apply.
 
+### Forum
+
+`GET /forum/getPosts/` returns the four newest posts. Use
+`GET /forum/search/?q=market&page=1` to search titles, descriptions and
+author names. Search returns up to 12 posts per page, with `hasMore` indicating
+whether another page is available. Both endpoints require authentication.
+
+Run `python manage.py migrate` to add 30 sample forum posts and walking routes
+around Wrocław. The sample routes use verified Google Place IDs and the
+migration runs offline.
+
