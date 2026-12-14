@@ -7,7 +7,7 @@ from rest_framework.views import APIView
 
 from WanderWayBackend.models.forum_post_model import ForumPost
 from WanderWayBackend.models.route_model import Route
-from WanderWayBackend.serializers import ForumPostSerializer
+from WanderWayBackend.serializers import ForumPostDetailSerializer, ForumPostSerializer
 
 
 class getPosts(APIView):
@@ -74,7 +74,7 @@ class Post(APIView):
 
     @swagger_auto_schema(
         responses={
-            status.HTTP_200_OK: ForumPostSerializer,
+            status.HTTP_200_OK: ForumPostDetailSerializer,
             status.HTTP_404_NOT_FOUND: openapi.Schema(
                 title="Error",
                 type=openapi.TYPE_OBJECT,
@@ -87,7 +87,7 @@ class Post(APIView):
     def get(self, request, id):
         try:
             post = ForumPost.objects.get(id=id)
-            serializer = ForumPostSerializer(post)
+            serializer = ForumPostDetailSerializer(post)
             return Response(serializer.data)
         except ForumPost.DoesNotExist:
             return Response({"error": "Post not found"}, status=404)

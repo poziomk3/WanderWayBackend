@@ -176,7 +176,7 @@ class RouteViewsTests(APITestCase):
     @patch('WanderWayBackend.views.route.lib._route_img_url', return_value='https://example.com/map')
     def test_forum_walking_route_can_display_warning_below_preview(self, build_url, google_get):
         park = POI.objects.create(name='Park', latitude=1, longitude=2)
-        route = Route.objects.create(itinerary={'poi_ids': [self.poi.id, park.id], 'mode': 'WALK'})
+        route = Route.objects.create(itinerary={'poi_ids': [park.id, self.poi.id], 'mode': 'WALK'})
         post = ForumPost.objects.create(
             author=self.user, route=route, title='Park walk', body='A tour of the park.',
         )
@@ -188,6 +188,7 @@ class RouteViewsTests(APITestCase):
 
         forum_post = self.client.get(reverse('get_post', args=[post.id]))
         self.assertEqual(forum_post.status_code, 200)
+        self.assertEqual(forum_post.data['route_poi_ids'], [park.id, self.poi.id])
         self.assertIn('walking and cycling routes are in beta', forum_post.data['route_travel_notice'])
 
         url = reverse('get_route_img', args=[route.id])

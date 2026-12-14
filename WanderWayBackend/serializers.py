@@ -37,3 +37,17 @@ class ForumPostSerializer(serializers.ModelSerializer):
             'id', 'title', 'rating', 'body', 'author', 'created_at', 'route', 'random_poi_id',
             'route_travel_notice',
         ]
+
+
+class ForumPostDetailSerializer(ForumPostSerializer):
+    route_poi_ids = serializers.SerializerMethodField()
+
+    def get_route_poi_ids(self, obj):
+        itinerary = obj.route.itinerary
+        if itinerary is not None:
+            return itinerary['poi_ids']
+        pois, _ = get_route_pois(obj.route)
+        return [poi.id for poi in pois or []]
+
+    class Meta(ForumPostSerializer.Meta):
+        fields = [*ForumPostSerializer.Meta.fields, 'route_poi_ids']
