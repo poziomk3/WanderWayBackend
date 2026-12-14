@@ -2,7 +2,7 @@ import os
 from pathlib import Path
 from shutil import copyfile
 from tempfile import TemporaryDirectory
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, call, patch
 
 from django.conf import settings
 from django.test import TestCase
@@ -100,6 +100,40 @@ class RouteLibTests(TestCase):
                 self.assertEqual(load_preview('satellite'), b'uncached preview')
 
         self.assertEqual(google_get.call_count, 4)
+
+    @patch('WanderWayBackend.views.route.lib.requests.get')
+    @patch('WanderWayBackend.views.route.lib._route_img_url')
+    def test_regional_aerial_restriction_falls_back_without_rebuilding_geometry(self, build_url, google_get):
+        route = Route.objects.create(itinerary={'poi_ids': [self.poi.id], 'mode': 'DRIVE'})
+        base_url = 'https://example.com/preview?path=route'
+        build_url.side_effect = lambda route, map_type: f'{base_url}&maptype={map_type}'
+        denied, roadmap = MagicMock(), MagicMock()
+        denied_response = denied.__enter__.return_value
+        denied_response.status_code = 403
+        denied_response.text = (
+            'Your request cannot be served because satellite and hybrid map types '
+            'are not available for your account and region.'
+        )
+        roadmap.__enter__.return_value.content = b'roadmap preview'
+        google_get.side_effect = [denied, roadmap, roadmap]
+        cache_settings = {
+            **settings.CACHES,
+            'default': {**settings.CACHES['default'], 'LOCATION': 'route-preview-restriction-test'},
+        }
+
+        with self.settings(CACHES=cache_settings, DEBUG=False):
+            for map_type in ('hybrid', 'satellite'):
+                image, filename, status = get_route_img(route.id, map_type)
+                self.assertEqual(status, 'Ok')
+                self.assertEqual(filename, f'{route.id}_{map_type}.jpg')
+                with image:
+                    self.assertEqual(image.read(), b'roadmap preview')
+
+        self.assertEqual(build_url.call_args_list, [call(route, 'hybrid'), call(route, 'roadmap')])
+        self.assertEqual(
+            [request.args[0] for request in google_get.call_args_list],
+            [f'{base_url}&maptype={map_type}' for map_type in ('hybrid', 'roadmap', 'roadmap')],
+        )
 
     def test_encode_polyline(self):
         points = [(1.0, 2.0), (3.0, 4.0)]

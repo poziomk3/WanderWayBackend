@@ -5,6 +5,7 @@ from rest_framework import request
 from WanderWayBackend.lib import get_route_pois
 from WanderWayBackend.models.forum_post_model import ForumPost
 from WanderWayBackend.models.poi_model import POI
+from WanderWayBackend.views.route.lib import get_route_travel_notice
 
 
 class POISerializer(serializers.ModelSerializer):
@@ -18,6 +19,10 @@ class POISerializer(serializers.ModelSerializer):
 class ForumPostSerializer(serializers.ModelSerializer):
     author = serializers.CharField(source='author.username', read_only=True)
     random_poi_id = serializers.SerializerMethodField()  # Use SerializerMethodField
+    route_travel_notice = serializers.SerializerMethodField()
+
+    def get_route_travel_notice(self, obj):
+        return get_route_travel_notice(obj.route)
 
     def get_random_poi_id(self, obj):
 
@@ -28,4 +33,7 @@ class ForumPostSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = ForumPost
-        fields = ['id', 'title', 'rating', 'body', 'author', 'created_at', 'route', 'random_poi_id']
+        fields = [
+            'id', 'title', 'rating', 'body', 'author', 'created_at', 'route', 'random_poi_id',
+            'route_travel_notice',
+        ]

@@ -32,6 +32,8 @@ ACTIVE_TRAVEL_NOTICE = (
     "Google's walking and cycling routes are in beta.\n"
     "They may omit sidewalks, pedestrian paths, or bike paths."
 )
+STATIC_MAP_AERIAL_TYPES = {'hybrid', 'satellite'}
+STATIC_MAP_AERIAL_RESTRICTION = 'satellite and hybrid map types are not available'
 
 
 def get_route_obj(route_id: int):
@@ -48,6 +50,13 @@ def get_poi_obj(poi_id: int):
         return None, "POI not found"
 
 
+def get_route_travel_notice(route: Route):
+    itinerary = route.itinerary
+    if itinerary and len(itinerary['poi_ids']) > 1 and itinerary['mode'] in ACTIVE_TRAVEL_MODES:
+        return ACTIVE_TRAVEL_NOTICE
+    return None
+
+
 def get_route_file(route: Route):
     if route.itinerary is not None:
         pois = ordered_pois(route.itinerary['poi_ids'])
@@ -60,8 +69,8 @@ def get_route_file(route: Route):
         gpx = GPX()
         gpx.creator = 'WanderWay'
         gpx.name = str(route.id)
-        if len(pois) > 1 and mode in ACTIVE_TRAVEL_MODES:
-            gpx.description = ACTIVE_TRAVEL_NOTICE.replace('\n', ' ')
+        if notice := get_route_travel_notice(route):
+            gpx.description = notice.replace('\n', ' ')
         gpx.nsmap['wanderway'] = 'urn:wanderway:gpx'
         # The Android Maps handoff expects both an origin and a destination.
         waypoints = pois if len(pois) > 1 else pois * 2
@@ -109,33 +118,21 @@ def get_poi_img(poi_id: int, *, separate_attribution: bool = False):
         return None, None, "Image file not found on server", {}
 
 
-def get_route_img(route_id: int, img_type: str):
+def get_route_img(route_id: int, img_type: str, *, embed_notice: bool = True):
     route, op_status = get_route_obj(route_id)
     if not route: return None, None, op_status
     filename = f"{route.id}_{img_type}.jpg"
     if route.itinerary is not None:
-        cache = caches['dev_route_previews'] if settings.DEBUG and settings.DEV_CACHE_ROUTE_PREVIEWS else None
-        if cache is not None:
-            recipe = json.dumps(route.itinerary, sort_keys=True)
-            key = sha256(f'{route.id}:{img_type}:{recipe}'.encode()).hexdigest()
-            content = cache.get(key)
-            if content is not None:
-                return BytesIO(content), filename, "Ok"
-
-        url = _route_img_url(route, img_type)
-        if url is None:
+        image = _get_generated_route_preview(route, img_type)
+        if image is None:
             return None, None, "Failed to generate image"
-        try:
-            with requests.get(url, timeout=(3, 8)) as response:
-                response.raise_for_status()
-                image = BytesIO(response.content)
-                if len(route.itinerary['poi_ids']) > 1 and route.itinerary['mode'] in ACTIVE_TRAVEL_MODES:
-                    image = _add_route_notice(image)
-        except (OSError, requests.RequestException) as exc:
-            raise RoutingUnavailable("Google Maps preview is unavailable") from exc
-
-        if cache is not None:
-            cache.set(key, image.getvalue())
+        if embed_notice and get_route_travel_notice(route):
+            try:
+                with image:
+                    captioned_image = _add_route_notice(image)
+            except OSError as exc:
+                raise RoutingUnavailable("Google Maps preview is unavailable") from exc
+            return captioned_image, filename, "Ok"
         return image, filename, "Ok"
 
     img_path = os.path.join(BASE_DIR, 'images', 'route', filename)
@@ -149,6 +146,55 @@ def get_route_img(route_id: int, img_type: str):
         return img_file, filename, "Ok"
     except FileNotFoundError:
         return None, None, "Image file not found on server"
+
+
+def _get_generated_route_preview(route: Route, img_type: str):
+    preview_cache = (
+        caches['dev_route_previews'] if settings.DEBUG and settings.DEV_CACHE_ROUTE_PREVIEWS else None
+    )
+    map_types = (img_type,)
+    if img_type in STATIC_MAP_AERIAL_TYPES:
+        api_key = config('GOOGLE_MAPS_API_KEY', default='')
+        restriction_key = f'static-maps:aerial-unavailable:{sha256(api_key.encode()).hexdigest()}'
+        if caches['default'].get(restriction_key):
+            map_types = ('roadmap',)
+        else:
+            map_types = (img_type, 'roadmap')
+
+    url = None
+    for map_type in map_types:
+        if preview_cache is not None:
+            recipe = json.dumps(route.itinerary, sort_keys=True)
+            key = sha256(f'preview-v2:{route.id}:{map_type}:{recipe}'.encode()).hexdigest()
+            cached = preview_cache.get(key)
+            if cached is not None:
+                return BytesIO(cached)
+
+        if url is None:
+            url = _route_img_url(route, map_type)
+            if url is None:
+                return None
+        else:
+            # The renderer appends maptype last. Reuse the existing route geometry.
+            url = f'{url.rsplit("&maptype=", 1)[0]}&maptype={map_type}'
+
+        try:
+            with requests.get(url, timeout=(3, 8)) as response:
+                if (map_type in STATIC_MAP_AERIAL_TYPES and response.status_code == 403
+                        and STATIC_MAP_AERIAL_RESTRICTION in response.text.lower()):
+                    caches['default'].set(restriction_key, True, timeout=3600)
+                    continue
+                response.raise_for_status()
+                content_type = response.headers.get('Content-Type', '')
+                if content_type and not content_type.startswith('image/'):
+                    raise RoutingUnavailable("Google Maps returned an invalid preview")
+                image = BytesIO(response.content)
+        except (OSError, requests.RequestException) as exc:
+            raise RoutingUnavailable("Google Maps preview is unavailable") from exc
+
+        if preview_cache is not None:
+            preview_cache.set(key, image.getvalue())
+        return image
 
 
 def _encode_polyline(points: list) -> str:

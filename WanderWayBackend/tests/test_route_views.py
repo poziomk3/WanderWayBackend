@@ -10,6 +10,7 @@ from rest_framework.authtoken.admin import User
 from rest_framework.test import APITestCase, APIClient
 from rest_framework import status
 from django.urls import reverse
+from WanderWayBackend.models.forum_post_model import ForumPost
 from WanderWayBackend.models.poi_model import POI
 from WanderWayBackend.models.route_model import Route
 from WanderWayBackend.lib import get_route_pois
@@ -170,6 +171,32 @@ class RouteViewsTests(APITestCase):
             for route_id in response.data['routeIds']
         ]
         self.assertEqual(orders, [ids, ids[::-1]])
+
+    @patch('WanderWayBackend.views.route.lib.requests.get')
+    @patch('WanderWayBackend.views.route.lib._route_img_url', return_value='https://example.com/map')
+    def test_forum_walking_route_can_display_warning_below_preview(self, build_url, google_get):
+        park = POI.objects.create(name='Park', latitude=1, longitude=2)
+        route = Route.objects.create(itinerary={'poi_ids': [self.poi.id, park.id], 'mode': 'WALK'})
+        post = ForumPost.objects.create(
+            author=self.user, route=route, title='Park walk', body='A tour of the park.',
+        )
+        photo = BytesIO()
+        Image.new('RGB', (640, 360), 'blue').save(photo, format='JPEG')
+        upstream = google_get.return_value.__enter__.return_value
+        upstream.headers = {'Content-Type': 'image/jpeg'}
+        upstream.content = photo.getvalue()
+
+        forum_post = self.client.get(reverse('get_post', args=[post.id]))
+        self.assertEqual(forum_post.status_code, 200)
+        self.assertIn('walking and cycling routes are in beta', forum_post.data['route_travel_notice'])
+
+        url = reverse('get_route_img', args=[route.id])
+        preview = self.client.get(url, {'notice': 'separate'})
+        self.assertEqual(preview.status_code, 200)
+        self.assertEqual(b''.join(preview.streaming_content), photo.getvalue())
+        default_preview = self.client.get(url)
+        with Image.open(BytesIO(b''.join(default_preview.streaming_content))) as captioned:
+            self.assertGreater(captioned.height, 360)
 
     @patch('WanderWayBackend.views.route.planning.requests.post')
     def test_validation_and_google_failure_do_not_create_routes(self, google_post):

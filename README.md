@@ -38,6 +38,8 @@ currently has no supporting data for those preferences.
 The backend stores the selected POI order and travel mode.
 The GPX and preview endpoints fetch current geometry from Google when requested,
 so the same itinerary can follow different streets as Google's data changes.
+When Google Maps Static blocks hybrid or satellite previews for the account's
+region, the preview endpoint uses a roadmap with the same route and stops.
 The sample routes are walking itineraries in Wrocław made from Google Place
 IDs. The migration replaces the original POI catalog, preserves sample route
 IDs and forum links, and updates existing itineraries that used the old POIs.

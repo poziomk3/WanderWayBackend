@@ -349,7 +349,9 @@ class GetRouteImg(APIView):
             return Response({'error': 'Invalid image type'}, status=400)
 
         try:
-            route_img, filename, op_status = get_route_img(route_id, img_type)
+            route_img, filename, op_status = get_route_img(
+                route_id, img_type, embed_notice=request.GET.get('notice') != 'separate',
+            )
         except (PlacesUnavailable, RoutingUnavailable) as exc:
             return Response({'error': str(exc)}, status=status.HTTP_502_BAD_GATEWAY)
         if not route_img:
