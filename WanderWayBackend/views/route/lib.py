@@ -87,24 +87,26 @@ def get_route_file(route: Route):
         return None, None, "Route file not found on server"
 
 
-def get_poi_img(poi_id: int):
+def get_poi_img(poi_id: int, *, separate_attribution: bool = False):
     poi, op_status = get_poi_obj(poi_id)
-    if not poi: return None, None, op_status
+    if not poi:
+        return None, None, op_status, {}
     filename = f"{poi.id}.jpg"
     if poi.google_place_id is not None:
-        return _get_google_poi_image(poi), filename, "Ok"
+        image, headers = _get_google_poi_image(poi, separate_attribution=separate_attribution)
+        return image, filename, "Ok", headers
 
     img_path = os.path.join(BASE_DIR, 'images', 'poi', filename)
 
     if not os.path.exists(img_path):
         if not _generate_poi_img(poi):
-            return None, None, "Failed to generate image"
+            return None, None, "Failed to generate image", {}
 
     try:
         img_file = open(img_path, 'rb')
-        return img_file, filename, "Ok"
+        return img_file, filename, "Ok", {}
     except FileNotFoundError:
-        return None, None, "Image file not found on server"
+        return None, None, "Image file not found on server", {}
 
 
 def get_route_img(route_id: int, img_type: str):
@@ -196,20 +198,31 @@ def _generate_poi_img(poi: POI) -> bool:
     return _save_img(img_url, os.path.join(BASE_DIR, 'images', 'poi', f'{poi.id}.jpg'))
 
 
-def _get_google_poi_image(poi: POI) -> BytesIO:
+def _get_google_poi_image(poi: POI, *, separate_attribution: bool):
     cache = caches['dev_poi_images'] if settings.DEBUG and settings.DEV_CACHE_POI_IMAGES else None
     if cache is not None:
-        key = sha256(poi.google_place_id.encode()).hexdigest()
-        content = cache.get(key)
-        if content is not None:
-            return BytesIO(content)
+        key = sha256(f'{poi.google_place_id}:{separate_attribution}'.encode()).hexdigest()
+        cached = cache.get(key)
+        if cached is not None:
+            content, headers = cached
+            return BytesIO(content), headers
 
     photo = get_place_photo(poi.google_place_id)
-    image = _render_place_photo(*photo) if photo is not None else _place_map_preview(poi)
+    headers = {}
+    if photo is None:
+        image = _place_map_preview(poi)
+        headers['X-POI-Image-Type'] = 'map'
+    else:
+        content, authors = photo
+        if separate_attribution:
+            image = _render_place_photo(content, authors=None)
+            headers['X-POI-Photo-Attribution'] = json.dumps(authors, ensure_ascii=True)
+        else:
+            image = _render_place_photo(content, [author['provider'] for author in authors])
 
     if cache is not None:
-        cache.set(key, image.getvalue())
-    return image
+        cache.set(key, (image.getvalue(), headers))
+    return image, headers
 
 
 def _place_map_preview(poi: POI):
@@ -233,22 +246,23 @@ def _place_map_preview(poi: POI):
 
 
 def _render_place_photo(content, authors):
-    caption = 'Google Maps'
-    if authors:
-        caption += '\n' + fill('Photo by ' + ', '.join(authors), width=40)
-
     try:
         with Image.open(BytesIO(content)) as source:
-            photo = ImageOps.exif_transpose(source)
-            canvas_width = max(400, photo.width)
-            font = ImageFont.load_default(size=canvas_width // 28)
-            padding = 10
-            caption_height = (font.size + 5) * len(caption.splitlines())
-            result = Image.new('RGB', (canvas_width, photo.height + caption_height + 2 * padding), 'white')
-            result.paste(photo, ((canvas_width - photo.width) // 2, 0))
-            ImageDraw.Draw(result).multiline_text(
-                (padding, photo.height + padding), caption, font=font, fill='black',
-            )
+            photo = ImageOps.exif_transpose(source).convert('RGB')
+            result = photo
+            if authors is not None:
+                caption = 'Google Maps'
+                if authors:
+                    caption += '\n' + fill('Photo by ' + ', '.join(authors), width=40)
+                canvas_width = max(400, photo.width)
+                font = ImageFont.load_default(size=canvas_width // 28)
+                padding = 10
+                caption_height = (font.size + 5) * len(caption.splitlines())
+                result = Image.new('RGB', (canvas_width, photo.height + caption_height + 2 * padding), 'white')
+                result.paste(photo, ((canvas_width - photo.width) // 2, 0))
+                ImageDraw.Draw(result).multiline_text(
+                    (padding, photo.height + padding), caption, font=font, fill='black',
+                )
             stream = BytesIO()
             result.save(stream, format='JPEG', quality=90)
             stream.seek(0)

@@ -124,8 +124,10 @@ def get_place_photo(place_id):
     except (requests.RequestException, KeyError, TypeError, ValueError) as exc:
         raise PlacesUnavailable('Google Places photo is unavailable') from exc
 
-    authors = [author['displayName'] for author in photo.get('authorAttributions', [])
-               if author.get('displayName')]
+    authors = [
+        {'provider': author['displayName'], 'providerUri': author.get('uri')}
+        for author in photo.get('authorAttributions', []) if author.get('displayName')
+    ]
     return image, authors
 
 

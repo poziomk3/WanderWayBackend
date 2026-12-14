@@ -46,7 +46,7 @@ class RouteLibTests(TestCase):
         photo = Mock(status_code=200)
         photo.iter_content.return_value = [b'jpeg']
         google_get.side_effect = [search, photo]
-        img_file, filename, status = get_poi_img(self.poi.id)
+        img_file, filename, status, _ = get_poi_img(self.poi.id)
         self.assertIsNotNone(img_file)
         self.addCleanup(img_file.close)
         self.assertEqual(filename, f'{self.poi.id}.jpg')

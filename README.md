@@ -58,8 +58,8 @@ a repeated search with only one match uses a Place Details request in place
 of Text Search. Searches with multiple matches fetch fresh names and addresses
 under Google's [Places API caching rules](https://developers.google.com/maps/documentation/places/web-service/policies).
 The updated Android picker also reuses the latest results while the screen is
-open. The forum fetches a Google Places photo for each new POI when available,
-with author attribution in the thumbnail. Places without a photo use a live
+open. The forum fetches a Google Places photo for each new POI when available
+and displays author attribution below the image. Places without a photo use a live
 map thumbnail. New photos and photo references are fetched on demand. Legacy
 POI images continue to use the existing file cache.
 

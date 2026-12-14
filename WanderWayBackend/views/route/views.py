@@ -158,7 +158,9 @@ class GetPOIImg(APIView):
     )
     def get(self, request, poi_id):
         try:
-            img_file, filename, op_status = get_poi_img(poi_id)
+            img_file, filename, op_status, headers = get_poi_img(
+                poi_id, separate_attribution=request.query_params.get('attribution') == 'separate',
+            )
         except PlacesUnavailable as exc:
             return Response({'error': str(exc)}, status=status.HTTP_502_BAD_GATEWAY)
         if not img_file:
@@ -169,7 +171,7 @@ class GetPOIImg(APIView):
             as_attachment=False,
             filename=filename,
             content_type='image/jpeg',
-            headers={'Cache-Control': 'no-store'},
+            headers={'Cache-Control': 'no-store', **headers},
         )
 
 

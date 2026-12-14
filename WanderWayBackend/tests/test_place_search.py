@@ -1,3 +1,4 @@
+import json
 import os
 from io import BytesIO
 from pathlib import Path
@@ -166,16 +167,33 @@ class PlaceSearchTests(APITestCase):
         response = self.client.get(reverse('get_poi_img', args=[poi.id]))
 
         self.assertEqual(response.status_code, 200)
+        self.assertEqual(response['X-POI-Image-Type'], 'map')
         self.assertEqual(b''.join(response.streaming_content), b'map preview')
         details.assert_called_once_with('ChIJ-example', 'photos')
         preview.assert_called_once_with(poi)
+
+    @patch('WanderWayBackend.views.route.lib.get_place_photo')
+    def test_separate_attribution_keeps_original_photo_dimensions(self, photo):
+        poi = POI.objects.create(google_place_id='ChIJ-example')
+        authors = [{'provider': 'Michał', 'providerUri': 'https://maps.google.com/example'}]
+        png = BytesIO()
+        Image.new('RGB', (300, 500), 'blue').save(png, format='PNG')
+        photo.return_value = (png.getvalue(), authors)
+
+        response = self.client.get(reverse('get_poi_img', args=[poi.id]), {'attribution': 'separate'})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(json.loads(response['X-POI-Photo-Attribution']), authors)
+        with Image.open(BytesIO(b''.join(response.streaming_content))) as image:
+            self.assertEqual(image.format, 'JPEG')
+            self.assertEqual(image.size, (300, 500))
 
     @patch('WanderWayBackend.views.route.lib._render_place_photo')
     @patch('WanderWayBackend.views.route.lib.get_place_photo')
     def test_development_image_cache_reuses_photo_and_production_bypasses_it(self, photo, render):
         poi = POI.objects.create(google_place_id='ChIJ-example')
         url = reverse('get_poi_img', args=[poi.id])
-        photo.return_value = (b'google photo', ['Photo Author'])
+        photo.return_value = (b'google photo', [{'provider': 'Photo Author', 'providerUri': None}])
         render.side_effect = [BytesIO(b'development image'), BytesIO(b'fresh image')]
         directory = self.enterContext(TemporaryDirectory())
         cache_settings = {
